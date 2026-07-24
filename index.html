@@ -192,7 +192,7 @@
 <div class="sheet" id="sheet"><div class="grip"></div><div id="sheetBody"></div></div>
 
 <script>
-const VERSION='v6';
+const VERSION='v7';
 const $=id=>document.getElementById(id);
 const audio=$('audio');
 let tracks=[];                 // {id,name,artist,album,dur,size,fav,blob,art}
@@ -297,13 +297,18 @@ async function addFiles(files){
     await put('tracks',rec);tracks.push(rec);render();
   }
 }
+const idle=ms=>new Promise(r=>setTimeout(r,ms));
 async function backfill(){
   for(const t of tracks){
     if(t.dur!==undefined&&t.artist!==undefined)continue;
+    // probing spins up extra audio elements — never do that mid-playback,
+    // it can glitch the Bluetooth/CarPlay route
+    while(!audio.paused)await idle(3000);
     if(t.dur===undefined)t.dur=await probeDuration(t.blob);
     if(t.artist===undefined){const m=await extractMeta(t.blob);
       t.artist=m.artist||'';t.album=m.album||'';if(m.art&&!t.art)t.art=m.art;}
     await put('tracks',t);render();
+    await idle(120);
   }
 }
 
@@ -537,15 +542,25 @@ $('prev').onclick=prevTrack;
 $('shuffle').onclick=()=>{shuffle=!shuffle;$('shuffle').classList.toggle('on',shuffle);};
 $('repeat').onclick=()=>{repeat=!repeat;$('repeat').classList.toggle('on',repeat);};
 
-let lastSave=0;
+let lastSec=-1;
 audio.onplay=()=>{$('playIcon').innerHTML='<path d="M6 5h4v14H6zm8 0h4v14h-4z"/>';$('disc').classList.add('spin');if('mediaSession' in navigator)navigator.mediaSession.playbackState='playing';};
 audio.onpause=()=>{$('playIcon').innerHTML='<path d="M8 5v14l11-7z"/>';$('disc').classList.remove('spin');saveResume();if('mediaSession' in navigator)navigator.mediaSession.playbackState='paused';};
 audio.onended=()=>nextTrack(true);
 audio.ontimeupdate=()=>{
+  if(document.hidden)return;              // screen off / other app: no UI work
+  const s=Math.floor(audio.currentTime);
+  if(s===lastSec)return;                  // only touch DOM once per second
+  lastSec=s;
   $('cur').textContent=fmt(audio.currentTime);
   if(audio.duration)$('seek').value=(audio.currentTime/audio.duration)*1000;
-  if(Date.now()-lastSave>4000){lastSave=Date.now();saveResume();}
 };
+// save position off the audio thread, and when leaving/backgrounding
+setInterval(()=>{if(!audio.paused)saveResume();},15000);
+document.addEventListener('visibilitychange',()=>{
+  if(document.hidden)saveResume();
+  else{$('disc').classList.toggle('spin',!audio.paused);}
+});
+window.addEventListener('pagehide',saveResume);
 audio.onloadedmetadata=()=>{$('dur').textContent=fmt(audio.duration);
   if(pendingSeek){try{audio.currentTime=pendingSeek;}catch(e){}pendingSeek=0;}};
 $('seek').oninput=e=>{if(audio.duration)audio.currentTime=(e.target.value/1000)*audio.duration;};
