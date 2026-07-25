@@ -192,7 +192,7 @@
 <div class="sheet" id="sheet"><div class="grip"></div><div id="sheetBody"></div></div>
 
 <script>
-const VERSION='v7';
+const VERSION='v8';
 const $=id=>document.getElementById(id);
 const audio=$('audio');
 let tracks=[];                 // {id,name,artist,album,dur,size,fav,blob,art}
@@ -387,9 +387,36 @@ function updateNow(){
   const au=t?artURL(t):null;
   disc.style.backgroundImage=au?`url(${au})`:'radial-gradient(circle at center,var(--accent) 0 14%,#222 15% 100%)';
   if('mediaSession' in navigator&&t){
-    const art=au?[{src:au,sizes:'512x512',type:t.art.type||'image/jpeg'}]:[];
-    navigator.mediaSession.metadata=new MediaMetadata({title:t.name,artist:t.artist||'Reel',album:t.album||'',artwork:art});
+    // set text metadata immediately, art only once the small thumb is ready —
+    // full-size embedded covers make wireless CarPlay stutter (car polls artwork)
+    navigator.mediaSession.metadata=new MediaMetadata({title:t.name,artist:t.artist||'Reel',album:t.album||''});
+    const myId=t.id;
+    smallArtURL(t).then(su=>{
+      if(!su)return;
+      const c=queue[current];
+      if(!c||c.id!==myId)return; // track changed meanwhile
+      navigator.mediaSession.metadata=new MediaMetadata({title:t.name,artist:t.artist||'Reel',album:t.album||'',
+        artwork:[{src:su,sizes:'256x256',type:'image/jpeg'}]});
+    });
   }
+}
+// one-time downscale of embedded art to a 256px jpeg for lock screen / CarPlay
+const smallArtUrls=new Map();
+async function smallArtURL(t){
+  if(!t||!t.art)return null;
+  if(smallArtUrls.has(t.id))return smallArtUrls.get(t.id);
+  try{
+    const bmp=await createImageBitmap(t.art);
+    const S=256,cv=document.createElement('canvas');cv.width=S;cv.height=S;
+    const cx=cv.getContext('2d');
+    const s=Math.min(bmp.width,bmp.height);
+    cx.drawImage(bmp,(bmp.width-s)/2,(bmp.height-s)/2,s,s,0,0,S,S);
+    bmp.close&&bmp.close();
+    const blob=await new Promise(r=>cv.toBlob(r,'image/jpeg',.82));
+    if(!blob)return null;
+    const u=URL.createObjectURL(blob);
+    smallArtUrls.set(t.id,u);return u;
+  }catch(e){return null;}
 }
 function togglePlay(){
   if(current<0){const v=displayed();if(v.length){queue=v;current=0;loadCurrent(true);}return;}
@@ -470,6 +497,7 @@ async function removeTrack(id){
   const wasCur=queue[current]&&queue[current].id===id;
   await del('tracks',id);tracks=tracks.filter(t=>t.id!==id);
   if(artUrls.has(id)){URL.revokeObjectURL(artUrls.get(id));artUrls.delete(id);}
+  if(smallArtUrls.has(id)){URL.revokeObjectURL(smallArtUrls.get(id));smallArtUrls.delete(id);}
   for(const p of playlists)if(p.trackIds.includes(id)){p.trackIds=p.trackIds.filter(x=>x!==id);await put('playlists',p);}
   if(wasCur){audio.pause();current=-1;queue=[];updateNow();}
   render();
